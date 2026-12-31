@@ -412,5 +412,27 @@ jobs:
 
       - name: Explain a missing runner
         uses: ./.github/actions/explain-missing-runner
+        continue-on-error: true
         with:
           token: ${{ secrets.GH_PAT }}
+
+      - name: Retry automatically when GitHub has no macOS runner
+        if: github.run_attempt < 3
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          jobs=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs" --paginate \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.runner_id // 0) == 0) | .id')
+          missing=false
+          while IFS= read -r id; do
+            [ -n "$id" ] || continue
+            if gh api "repos/${{ github.repository }}/check-runs/$id/annotations" --jq '.[].message' | grep -q "was not acquired by Runner"; then
+              missing=true
+              break
+            fi
+          done <<< "$jobs"
+          if [ "$missing" = "true" ]; then
+            echo "Retrying in 60 seconds because GitHub has no hosted macOS runner available." >> "$GITHUB_STEP_SUMMARY"
+            sleep 60
+            gh run rerun "${{ github.run_id }}" --repo "${{ github.repository }}"
+          fi
